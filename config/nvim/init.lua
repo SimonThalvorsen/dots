@@ -484,6 +484,9 @@ vim.api.nvim_create_autocmd("BufEnter", {
     end,
 })
 
+-- Work notes (,today/,week/,proj/,standup/,ask), all under <leader>n: see lua/notes.lua
+require("notes").setup()
+
 -- Lazygit
 map("n", "<leader>gg", "<cmd>LazyGit<CR>", { desc = "Lazygit" })
 
