@@ -77,12 +77,21 @@ done < <(find "$NOTES_DIR" -mindepth 2 -maxdepth 2 -type d -path '*/[0-9][0-9][0
 
 (( nfiles )) || { echo ",ask: no notes in that range" >&2; exit 1; }
 
+# project files describe current state, so they're always included
+for f in "$NOTES_DIR"/projects/*.md; do
+  [[ -f $f ]] || continue
+  context+=$'\n'"######## PROJECT $(basename "$f" .md) ########"$'\n'"=== file: projects/$(basename "$f") ==="$'\n'"$(cat "$f")"$'\n'
+  nfiles=$((nfiles + 1))
+done
+
 if (( dump )); then printf '%s\n' "$context"; exit 0; fi
 
 system="You analyse the user's personal work journal. Now is $(date '+%A %F %H:%M').
 Layout: one folder per ISO week, with week.md (Theme, Goals, Questions: open questions raised that week, Retro) and one note per day
 (Time: work sessions as 'HH:MM -> HH:MM' plus +/-H:MM adjustments; Todo: checkboxes,
 open ones are carried over to the next day; Log: what happened; Notes).
+projects/<name>.md are long-lived projects/epics (Status, Goal, Tasks, Decisions, Notes).
+Day-note lines tagged '#<name>' are work on that project; use them for its history.
 Tense matters:
 - '- [x]' = done. Say it was done on the day of the note where it is checked.
 - '- [ ]' = NOT done yet, only planned or open. Never describe it as done; say it is open/planned.

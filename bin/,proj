@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# ,proj [-h] [-a] [NAME [-l | --path]]
+#   Long-lived projects/epics in $NOTES_DIR/projects/<name>.md
+#   (goal, task breakdown, decisions, notes), linked to day notes by tag.
+#     ,proj                fzf picker (preview the file; enter: open,
+#                          ctrl-l: timeline; type a new name + enter: create)
+#     ,proj -L             plain list with open/done task counts (no fzf)
+#     ,proj -a             include Status: done / paused (picker or list)
+#     ,proj NAME           open the project (create it if missing)
+#     ,proj NAME -l        timeline: every day-note line tagged #NAME
+#     ,proj NAME --path    print the file path
+#     ,proj NAME --create  create if missing, print the path, don't open (used by nvim)
+#   NAME may be any unique prefix of an existing project ("contract").
+#
+# Tag a day-note line with #NAME when you work on it, e.g.
+#   - Meeting with legal about the PoC #contract-deviations
+# Set "Status: done" (or paused) in the file to hide it from the list.
+set -euo pipefail
+
+NOTES_DIR="${NOTES_DIR:-$HOME/northern.tech/docs}"
+PROJ="$NOTES_DIR/projects"
+
+usage() { sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; }
+
+all=0 mode=open name="" plain=0
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    -h|--help) usage; exit 0 ;;
+    -a|--all) all=1; shift ;;
+    -L|--list) plain=1; shift ;;
+    -l|--log) mode=log; shift ;;
+    --path) mode=path; shift ;;
+    --create) mode=create; shift ;;
+    -*) echo ",proj: unknown option $1 (see ,proj -h)" >&2; exit 1 ;;
+    *) [[ -z $name ]] || { echo ",proj: one name only" >&2; exit 1; }; name=$1; shift ;;
+  esac
+done
+
+# count "open done" checkboxes in the Tasks section
+counts() {
+  awk '/^## /{s=($0=="## Tasks");next} s && /^[[:space:]]*- \[ \][[:space:]]*[^[:space:]]/{o++}
+       s && /^[[:space:]]*- \[[xX]\]/{d++} END{print o+0, d+0}' "$1"
+}
+
+list() {
+  shopt -s nullglob
+  local f status o d title
+  for f in "$PROJ"/*.md; do
+    status=$(awk -F': *' 'tolower($1)=="status"{print tolower($2); exit}' "$f")
+    status=${status:-active}
+    [[ $all == 1 || $status == active ]] || continue
+    read -r o d < <(counts "$f")
+    title=$(head -1 "$f" | sed 's/^# *//')
+    printf '%-28s %-7s %3d open %3d done  %s\n' "$(basename "$f" .md)" "$status" "$o" "$d" "$title"
+  done
+}
+
+if [[ -z $name ]]; then
+  [[ $mode == open ]] || { echo ",proj: -l/--path need a NAME" >&2; exit 1; }
+  if (( plain )) || [[ ! -t 0 || ! -t 1 ]] || ! command -v fzf >/dev/null; then
+    out=$(list)
+    [[ -n $out ]] && echo "$out" || echo "no projects yet: ,proj <name> creates one"
+    exit 0
+  fi
+  if command -v bat >/dev/null; then
+    preview="bat --style=plain --color=always -l md '$PROJ'/{1}.md"
+  else
+    preview="cat '$PROJ'/{1}.md"
+  fi
+  # --print-query: line 1 = typed text, line 2 = selection (empty if no match)
+  picked=$(list | fzf --print-query --no-sort --layout=reverse --height=80% \
+             --prompt='project> ' \
+             --header='enter: open | ctrl-l: timeline | new name + enter: create' \
+             --preview="$preview" --preview-window=right,60%,wrap \
+             --bind="ctrl-l:execute('$0' {1} -l | less -R)") && rc=0 || rc=$?
+  (( rc == 130 )) && exit 0   # esc / ctrl-c: never create anything
+  query=$(sed -n 1p <<<"$picked")
+  sel=$(sed -n 2p <<<"$picked")
+  if [[ -n $sel ]]; then
+    name=${sel%% *}
+  elif [[ -n $query ]]; then
+    name=$query
+  else
+    exit 0   # esc / nothing typed
+  fi
+fi
+
+# resolve NAME: exact, else unique prefix
+slug=$(echo "$name" | tr '[:upper:] ' '[:lower:]-')
+file="$PROJ/$slug.md"
+if [[ ! -f $file ]]; then
+  shopt -s nullglob
+  matches=("$PROJ/$slug"*.md)
+  if (( ${#matches[@]} == 1 )); then
+    file=${matches[0]}; slug=$(basename "$file" .md)
+  elif (( ${#matches[@]} > 1 )); then
+    echo ",proj: '$name' matches several:" >&2
+    for m in "${matches[@]}"; do echo "  $(basename "$m" .md)" >&2; done
+    exit 1
+  fi
+fi
+
+case $mode in
+  path) echo "$file"; exit 0 ;;
+  log)
+    [[ -f $file ]] || { echo ",proj: no project $slug" >&2; exit 1; }
+    found=0
+    while IFS= read -r f; do
+      hits=$(grep -iE "#$slug([^a-z0-9-]|$)" "$f" | sed 's/^[[:space:]]*//') || continue
+      day=$(basename "$f" .md)
+      while IFS= read -r h; do echo "$day $(date -d "$day" +%a)  $h"; done <<<"$hits"
+      found=1
+    done < <(find "$NOTES_DIR" -path '*/W[0-9][0-9]/????-??-??.md' | sort)
+    (( found )) || echo "no day-note lines tagged #$slug yet"
+    exit 0 ;;
+esac
+
+if [[ ! -f $file ]]; then
+  mkdir -p "$PROJ"
+  title=$(echo "$slug" | tr '-' ' ' | sed 's/^./\U&/')
+  cat >"$file" <<EOF
+# $title
+Status: active
+Started: $(date +%F)
+Tag: #$slug
+
+## Goal
+-
+
+## Tasks
+- [ ]
+
+## Decisions
+-
+
+## Notes
+-
+EOF
+  echo "created $file" >&2
+fi
+[[ $mode == create ]] && { echo "$file"; exit 0; }
+exec ${EDITOR:-nvim} "$file"
