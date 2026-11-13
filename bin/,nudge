@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# ,nudge [-h] [--notify]
+#   Remind me to keep today's work note up to date. Weekdays, work hours only.
+#   Says something when today's note:
+#     - doesn't exist yet
+#     - has nothing in its Log
+#     - hasn't been edited for $NUDGE_STALE hours (default 2): logging or
+#       ticking a todo both count as an edit
+#   Silent (exit 0) otherwise.
+#     --notify   send a desktop notification instead of printing
+#   Settings (env):  NUDGE_STALE=2  NUDGE_FROM=8  NUDGE_UNTIL=17  (hours)
+#   Used by:  ~/.config/fish/conf.d/notes.fish (every new shell)
+#             notes-nudge.timer (systemd --user, weekdays 12:00 + 16:00)
+set -euo pipefail
+
+NOTES_DIR="${NOTES_DIR:-$HOME/northern.tech/docs}"
+stale_h="${NUDGE_STALE:-2}"
+from_h="${NUDGE_FROM:-8}"
+until_h="${NUDGE_UNTIL:-17}"
+
+notify=0
+case ${1:-} in
+  -h|--help) sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+  --notify) notify=1 ;;
+  "") ;;
+  *) echo ",nudge: unknown option $1 (see ,nudge -h)" >&2; exit 1 ;;
+esac
+
+(( $(date +%u) <= 5 )) || exit 0
+hour=$((10#$(date +%H)))
+(( hour >= from_h && hour < until_h )) || exit 0
+
+# don't use `,today --path` here: it would create the note
+note="$NOTES_DIR/$(date +%G/W%V)/$(date +%F).md"
+
+if [[ ! -f $note ]]; then
+  msg="no note today"
+elif ! awk '/^## /{s=($0=="## Log");next} s && /^- *[^ ]/{f=1;exit} END{exit !f}' "$note"; then
+  msg="nothing logged today"
+else
+  age=$(( $(date +%s) - $(stat -c %Y "$note") ))
+  (( age >= stale_h * 3600 )) || exit 0
+  msg=$(printf 'last update %d:%02d ago' $(( age / 3600 )) $(( age % 3600 / 60 )))
+fi
+
+if (( notify )); then
+  notify-send -a notes -i accessories-text-editor "Work notes: $msg" \
+    "Log what you did and tick off todos: run ,today"
+else
+  printf '\e[33m%s\e[0m -> ,today\n' "$msg"
+fi

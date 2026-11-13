@@ -1,0 +1,6 @@
+[Unit]
+Description=Notify if today's work note is missing, empty or stale (,nudge)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/,nudge --notify

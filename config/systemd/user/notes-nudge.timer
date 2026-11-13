@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekday reminders to keep the work note up to date (,nudge)
+
+[Timer]
+OnCalendar=Mon..Fri 12:00
+OnCalendar=Mon..Fri 16:00
+# no Persistent=: a missed run shouldn't fire at next morning's login
+
+[Install]
+WantedBy=timers.target
