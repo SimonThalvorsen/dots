@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# ,standup [-h] [DATE]
+#   Print a paste-ready standup from the day notes:
+#     Yesterday: Log + todos checked off in the previous day note
+#     Today:     open todos (from today's note, or carried from the previous one)
+#   "Yesterday" is the latest note before DATE, so Monday shows Friday.
+#   DATE defaults to today; anything `date -d` understands works.
+set -euo pipefail
+
+NOTES_DIR="${NOTES_DIR:-$HOME/northern.tech/docs}"
+
+case ${1:-} in
+  -h|--help) sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+  -[a-zA-Z]*|--*) echo ",standup: unknown option $1 (see ,standup -h)" >&2; exit 1 ;;
+esac
+
+day=$(date -d "${*:-today}" +%F 2>/dev/null) || { echo ",standup: can't parse date: $*" >&2; exit 1; }
+today_file="$NOTES_DIR/$(date -d "$day" +%G/W%V)/$day.md"
+prev=$(find "$NOTES_DIR" -path '*/W[0-9][0-9]/????-??-??.md' -printf '%f %p\n' \
+       | sort | awk -v d="$day.md" '$1 < d { p = $2 } END { print p }')
+
+section() {  # non-empty lines of a section, bare "-" placeholders dropped
+  awk -v sec="## $2" '
+    /^## / { s = ($0 == sec); next }
+    s && NF && !/^[[:space:]]*-[[:space:]]*$/
+  ' "$1"
+}
+
+done_items() {
+  awk '
+    /^## /   { s = ($0 == "## Todo"); next }
+    !s       { next }
+    /^- \[[xX]\]/ { t = $0; sub(/^- \[[xX]\][[:space:]]*/, "", t); print "- " t; pdone = 1; next }
+    /^- /    { parent = $0; sub(/^- (\[ \][[:space:]]*)?/, "", parent); pdone = 0; next }
+    /^[[:space:]]+- \[[xX]\]/ && !pdone {
+      t = $0; sub(/^[[:space:]]+- \[[xX]\][[:space:]]*/, "", t); print "- " parent " > " t
+    }
+  ' "$1"
+}
+
+open_items() {  # open todos (+ open sub-items), checkboxes stripped
+  awk '
+    /^## /   { s = ($0 == "## Todo"); next }
+    !s || /^[[:space:]]*- \[ \][[:space:]]*$/ { next }
+    /^- \[[xX]\]/ { skip = 1; next }
+    /^- \[ \]/    { skip = 0; sub(/\[ \][[:space:]]*/, ""); print; next }
+    /^[[:space:]]+- \[ \]/ && !skip { sub(/\[ \][[:space:]]*/, ""); print }
+  ' "$1"
+}
+
+if [[ -n $prev ]]; then
+  pday=$(basename "$prev" .md)
+  echo "Yesterday ($(date -d "$pday" '+%a %F')):"
+  { section "$prev" Log; done_items "$prev" | sed 's/^- /- Done: /'; } | sed 's/^/  /'
+else
+  echo "Yesterday: (no earlier note)"
+fi
+echo
+echo "Today:"
+src="$today_file"; [[ -f $src ]] || src="$prev"
+[[ -n $src ]] && open_items "$src" | sed 's/^/  /'

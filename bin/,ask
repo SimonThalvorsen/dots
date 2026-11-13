@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# ,ask [-h] [-w WEEKS] [--since DATE] [-m|--model MODEL] [--think] [--dump] "question"
+#   Ask a local Ollama model about your notes history.
+#     ,ask "which days went badly and what was I working on?"
+#     ,ask -w 45 "summarise this week for my retro"
+#     ,ask -w 40-46 "what kept getting carried over?"
+#     ,ask --since "3 months ago" "summarise what I did, for my review"
+#   -w N | N-M     ISO week(s) of the current year
+#   --since DATE   only notes from DATE on (anything `date -d` understands)
+#   -m, --model M  Ollama model (default $ASK_MODEL or qwen3.5:9b-mtp-q4_K_M)
+#   --think        let the model reason first (slower, sometimes better)
+#   --dump         print the context that would be sent, don't call the model
+#
+# Every note in range is sent in full (the whole history is small), plus the
+# exact `,week -s` summary per week so the model doesn't do its own arithmetic.
+# Runs fully local against $OLLAMA_HOST (default http://localhost:11434).
+set -euo pipefail
+
+NOTES_DIR="${NOTES_DIR:-$HOME/northern.tech/docs}"
+MODEL="${ASK_MODEL:-qwen3.5:9b-mtp-q4_K_M}"
+HOST="${OLLAMA_HOST:-http://localhost:11434}"
+[[ $HOST == http* ]] || HOST="http://$HOST"
+here="$(dirname "$0")"
+
+weeks="" since="" think=false dump=0
+words=()
+# options may come before or after the question
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    -w|--weeks) weeks=$2; shift 2 ;;
+    --since) since=$(date -d "$2" +%F) || exit 1; shift 2 ;;
+    -m|--model) MODEL=$2; shift 2 ;;
+    --think) think=true; shift ;;
+    --dump) dump=1; shift ;;
+    -h|--help) sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+    --) shift; words+=("$@"); break ;;
+    -*) echo ",ask: unknown option $1" >&2; exit 1 ;;
+    *) words+=("$1"); shift ;;
+  esac
+done
+question="${words[*]:-}"
+[[ -n $question || $dump == 1 ]] || { echo ',ask: no question (see ,ask --help)' >&2; exit 1; }
+
+# monday of ISO week $2 in ISO year $1
+monday_of() {
+  local jan4="$1-01-04"
+  date -d "$jan4 -$(( $(date -d "$jan4" +%u) - 1 )) days +$(( 10#$2 - 1 )) weeks" +%F
+}
+
+# pick week dirs
+wfrom=0 wto=99
+if [[ -n $weeks ]]; then
+  [[ $weeks =~ ^([0-9]{1,2})(-([0-9]{1,2}))?$ ]] || { echo ",ask: bad -w: $weeks" >&2; exit 1; }
+  wfrom=$((10#${BASH_REMATCH[1]})); wto=$((10#${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}))
+  wyear=$(date +%G)
+fi
+
+context=""
+nfiles=0
+while read -r dir; do
+  y=$(basename "$(dirname "$dir")"); w=$(basename "$dir"); w=$((10#${w#W}))
+  if [[ -n $weeks ]] && { [[ $y != "$wyear" ]] || (( w < wfrom || w > wto )); }; then continue; fi
+  mon=$(monday_of "$y" "$w")
+  if [[ -n $since && $(date -d "$mon +6 days" +%F) < $since ]]; then continue; fi
+
+  context+=$'\n'"######## WEEK $y-W$(printf %02d "$w") ########"$'\n'
+  context+="=== exact summary (,week -s) ==="$'\n'
+  context+="$(NOTES_DIR="$NOTES_DIR" "$here/,week" -s "$mon")"$'\n'
+  for f in "$dir"/week.md "$dir"/????-??-??.md; do
+    [[ -f $f ]] || continue
+    name=$(basename "$f" .md)
+    [[ -n $since && $name != week && $name < $since ]] && continue
+    context+=$'\n'"=== file: $y/W$(printf %02d "$w")/$name.md ==="$'\n'"$(cat "$f")"$'\n'
+    nfiles=$((nfiles + 1))
+  done
+done < <(find "$NOTES_DIR" -mindepth 2 -maxdepth 2 -type d -path '*/[0-9][0-9][0-9][0-9]/W[0-9][0-9]' | sort)
+
+(( nfiles )) || { echo ",ask: no notes in that range" >&2; exit 1; }
+
+if (( dump )); then printf '%s\n' "$context"; exit 0; fi
+
+system="You analyse the user's personal work journal. Now is $(date '+%A %F %H:%M').
+Layout: one folder per ISO week, with week.md (Theme, Goals, Questions: open questions raised that week, Retro) and one note per day
+(Time: work sessions as 'HH:MM -> HH:MM' plus +/-H:MM adjustments; Todo: checkboxes,
+open ones are carried over to the next day; Log: what happened; Notes).
+Tense matters:
+- '- [x]' = done. Say it was done on the day of the note where it is checked.
+- '- [ ]' = NOT done yet, only planned or open. Never describe it as done; say it is open/planned.
+- Today's note ($(date +%F)) is a day in progress: its Log is what happened so far, its
+  open todos are still ahead, and a session like 'HH:MM ->' with no end is still running.
+- Notes dated after today do not exist yet; anything there is a plan.
+Older notes were imported from a free-form log: lines like '8t pretty nice day' mean
+'8 hours, pretty nice day' ('t' = timer, Norwegian for hours). Some Norwegian and slang appears.
+'(registered Nt)' on a Log line = hours submitted to the official timesheet for that date.
+Registered hours often differ from the worked sessions on the same day because of
+carryover: hours from a short day are frequently registered on a neighbouring day
+(e.g. 'carryover', '+1t from tomorrow', 'use save up time'), and not every carryover
+is written down. So a per-day mismatch is normal and not an error; compare registered
+vs worked over a whole week instead. Notes with '+N:00 registered (session times
+unknown)' only have the registered hours, not the real working times.
+The 'exact summary' blocks contain correctly computed hours: use those numbers, never
+recompute hours yourself. Base answers only on the notes; say so when they don't cover
+something. Cite dates (YYYY-MM-DD) for claims. Be concise.
+Use plain ASCII punctuation only: no em/en dashes, no unicode arrows."
+
+# rough token estimate -> context window (Ollama's default is small and truncates silently)
+num_ctx=$(( (${#context} + ${#system} + ${#question}) / 3 + 4096 ))
+num_ctx=$(( (num_ctx + 4095) / 4096 * 4096 ))
+(( num_ctx < 8192 )) && num_ctx=8192
+echo "[$nfiles notes, ~$(( ${#context} / 4 )) tokens, $MODEL, ctx $num_ctx]" >&2
+
+jq -n --arg model "$MODEL" --arg sys "$system" --arg notes "$context" --arg q "$question" \
+      --argjson ctx "$num_ctx" --argjson think "$think" '{
+  model: $model, stream: true, think: $think,
+  options: { num_ctx: $ctx, temperature: 0.3 },
+  messages: [
+    { role: "system", content: $sys },
+    { role: "user", content: ("<notes>\n" + $notes + "\n</notes>\n\nQuestion: " + $q) }
+  ]
+}' | curl -sSN "$HOST/api/chat" -d @- | jq --unbuffered -j '
+  if .error then "\nerror: \(.error)\n" | halt_error(1)
+  elif .message.thinking and .message.thinking != "" then "\u001b[2m\(.message.thinking)\u001b[0m"
+  else .message.content // "" end'
+echo

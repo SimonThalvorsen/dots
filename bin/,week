@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# ,week [-h] [-s | -e | --path] [WEEK | DATE]
+#   Week doc + summary.  Layout:  $NOTES_DIR/<iso-year>/W<week>/week.md
+#     ,week               open this week's doc (theme/goals/questions/retro), create if missing
+#     ,week -s            print summary: theme, hours per day, first Log line
+#     ,week -e            open week doc + all day notes of the week as tabs
+#     ,week --path        print the week doc path
+#     ,week --create      create the week doc if missing, don't open (used by ,today)
+#   Pick another week with a number (ISO week, current year) or any `date -d`
+#   string:  ,week 45    ,week -s "last week"    ,week -e 2026-11-02
+#
+# Hours come from the "## Time" section of each day note:
+#   - 08:45 -> 16:30        a work session (crossing midnight is fine)
+#   - +0:15 carryover       manual adjustment (+/- H:MM, any trailing text)
+# Weekly target for -s: $WEEK_TARGET as H:MM (default 40:00)
+set -euo pipefail
+
+NOTES_DIR="${NOTES_DIR:-$HOME/northern.tech/docs}"
+
+mode=open
+case ${1:-} in
+  -h|--help) sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+  -s) mode=summary; shift ;;
+  -e) mode=edit; shift ;;
+  --path) mode=path; shift ;;
+  --create) mode=create; shift ;;
+  -[a-zA-Z]*|--*) echo ",week: unknown option $1 (see ,week -h)" >&2; exit 1 ;;
+esac
+arg="${*:-today}"
+
+if [[ $arg =~ ^[0-9]{1,2}$ ]]; then
+  jan4="$(date +%G)-01-04"   # Jan 4 is always in ISO week 1
+  monday=$(date -d "$jan4 -$(( $(date -d "$jan4" +%u) - 1 )) days +$(( 10#$arg - 1 )) weeks" +%F)
+else
+  ref=$(date -d "$arg" +%F 2>/dev/null) || { echo ",week: can't parse: $arg" >&2; exit 1; }
+  monday=$(date -d "$ref -$(( $(date -d "$ref" +%u) - 1 )) days" +%F)
+fi
+sunday=$(date -d "$monday +6 days" +%F)
+week=$(date -d "$monday" +%V)
+weekdir="$NOTES_DIR/$(date -d "$monday" +%G/W%V)"
+weekdoc="$weekdir/week.md"
+
+create_weekdoc() {
+  [[ -f $weekdoc ]] && return
+  mkdir -p "$weekdir"
+  cat >"$weekdoc" <<EOF
+# Week $week | $monday -> $sunday
+
+## Theme
+-
+
+## Goals
+- [ ]
+
+## Questions
+-
+
+## Retro
+-
+EOF
+}
+
+day_files() {
+  for i in 0 1 2 3 4 5 6; do
+    local f="$weekdir/$(date -d "$monday +$i days" +%F).md"
+    [[ -f $f ]] && echo "$f"
+  done
+  return 0
+}
+
+case $mode in
+  path) echo "$weekdoc"; exit 0 ;;
+  create) create_weekdoc; exit 0 ;;
+  open) create_weekdoc; exec "${EDITOR:-nvim}" "$weekdoc" ;;
+  edit) create_weekdoc; mapfile -t days < <(day_files)
+        exec "${EDITOR:-nvim}" -p "$weekdoc" "${days[@]}" ;;
+esac
+
+# ---- summary ----
+fmt() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
+
+minutes() {
+  awk '
+    /^## /   { s = ($0 == "## Time"); next }
+    !s       { next }
+    match($0, /([0-9]{1,2}):([0-9]{2})[[:space:]]*->[[:space:]]*([0-9]{1,2}):([0-9]{2})/, m) {
+      d = (m[3]*60 + m[4]) - (m[1]*60 + m[2]); if (d < 0) d += 1440; t += d; next
+    }
+    match($0, /^[-*][[:space:]]*([+-])([0-9]+):([0-9]{2})/, m) {
+      a = m[2]*60 + m[3]; t += (m[1] == "-" ? -a : a)
+    }
+    END { print t + 0 }
+  ' "$1"
+}
+
+# first non-empty bullet of a section
+first_item() {
+  awk -v sec="## $2" '
+    /^## /   { s = ($0 == sec); next }
+    s && /^- ./ { sub(/^- /, ""); print; exit }
+  ' "$1" | cut -c1-60
+}
+
+# checked-off todos in a note; sub-items are shown as "Parent > Child"
+done_items() {
+  awk '
+    /^## /   { s = ($0 == "## Todo"); next }
+    !s       { next }
+    /^- \[[xX]\]/ { t = $0; sub(/^- \[[xX]\][[:space:]]*/, "", t); print t; pdone = 1; next }
+    /^- /    { parent = $0; sub(/^- (\[ \][[:space:]]*)?/, "", parent); pdone = 0; next }
+    /^[[:space:]]+- \[[xX]\]/ && !pdone {
+      t = $0; sub(/^[[:space:]]+- \[[xX]\][[:space:]]*/, "", t); print parent " > " t
+    }
+  ' "$1"
+}
+
+# WEEK_TARGET as H:MM (default 40:00)
+target_str="${WEEK_TARGET:-40:00}"
+target=$(( 10#${target_str%%:*} * 60 + 10#${target_str#*:} ))
+
+echo "Week $week  ($monday -> $sunday)"
+[[ -f $weekdoc ]] && theme=$(first_item "$weekdoc" Theme) && [[ -n $theme ]] && echo "Theme: $theme"
+echo "--------------------------------------------------------------"
+weekdays=(_ Mon Tue Wed Thu Fri Sat Sun)
+total=0
+done_list=""
+for i in 0 1 2 3 4 5 6; do
+  d=$(date -d "$monday +$i days" +%F)
+  f="$weekdir/$d.md"
+  u=$(date -d "$d" +%u)
+  if [[ -f $f ]]; then
+    m=$(minutes "$f"); total=$(( total + m ))
+    printf '%s %s  %6s  %s\n' "${weekdays[$u]}" "${d:5}" "$(fmt "$m")" "$(first_item "$f" Log)"
+    done_list+=$(done_items "$f" | sed "s/^/${weekdays[$u]}  /")$'\n'
+  elif (( u <= 5 )); then
+    printf '%s %s  %6s\n' "${weekdays[$u]}" "${d:5}" "-"
+  fi
+done
+echo "--------------------------------------------------------------"
+diff=$(( total - target ))
+if (( diff < 0 )); then sign=-; diff=$(( -diff )); else sign=+; fi
+printf 'total      %7s / %s (%s%s)\n' "$(fmt "$total")" "$target_str" "$sign" "$(fmt "$diff")"
+
+# same item checked in several notes: keep the first
+done_list=$(printf '%s' "$done_list" | awk 'NF && !seen[substr($0, 6)]++')
+if [[ -n $done_list ]]; then
+  echo
+  echo "Done:"
+  printf '%s\n' "$done_list" | sed 's/^/  /'
+fi

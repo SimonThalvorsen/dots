@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# ,today [-h] [--path] [DATE]
+#   Open the day note (creating it from the template if missing) in $EDITOR.
+#   Layout:  $NOTES_DIR/<iso-year>/W<week>/<YYYY-MM-DD>.md
+#   DATE is anything `date -d` understands:
+#     ,today                ,today yesterday      ,today "last monday"
+#     ,today 2026-11-10     ,today "-2 days"
+#   --path   just print the file path (e.g. `cat (,today --path)` in fish)
+#
+# New notes carry over unchecked todos (and their sub-items) from the most
+# recent earlier note, also across week boundaries.
+set -euo pipefail
+
+NOTES_DIR="${NOTES_DIR:-$HOME/northern.tech/docs}"
+
+usage() { sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; }
+print_only=0
+case ${1:-} in
+  -h|--help) usage; exit 0 ;;
+  --path) print_only=1; shift ;;
+  -[a-zA-Z]*|--*) echo ",today: unknown option $1 (see ,today -h)" >&2; exit 1 ;;
+esac
+
+when="${*:-today}"
+day=$(date -d "$when" +%F 2>/dev/null) || { echo ",today: can't parse date: $when" >&2; exit 1; }
+weekdir="$NOTES_DIR/$(date -d "$day" +%G/W%V)"
+file="$weekdir/$day.md"
+
+# Make sure the week doc exists too (template lives in ,week)
+NOTES_DIR="$NOTES_DIR" "$(dirname "$0")/,week" --create "$day"
+
+if [[ ! -f $file ]]; then
+  mkdir -p "$weekdir"
+  weekdays=(_ Monday Tuesday Wednesday Thursday Friday Saturday Sunday)
+  weekday=${weekdays[$(date -d "$day" +%u)]}
+  week=$(date -d "$day" +%V)
+
+  # Start time: now (rounded down to 15 min) if the note is for today, else blank
+  start=""
+  if [[ $day == "$(date +%F)" ]]; then
+    h=$(date +%H); m=$(date +%M)
+    start=$(printf '%s:%02d' "$h" $(( 10#$m / 15 * 15 )))
+  fi
+
+  # Unchecked todos from the latest earlier day note (any week)
+  prev=$(find "$NOTES_DIR" -path '*/W[0-9][0-9]/????-??-??.md' -printf '%f %p\n' \
+         | sort | awk -v d="$day.md" '$1 < d { p = $2 } END { print p }')
+  carry=""
+  if [[ -n $prev ]]; then
+    carry=$(awk '
+      /^## /            { s = ($0 == "## Todo"); next }
+      !s || /^[[:space:]]*$/ { next }
+      /^[[:space:]]*- \[ \][[:space:]]*$/ { next }  # empty placeholder
+      /^- \[[xX]\]/    { skip = 1; next }        # done item: drop it + children
+      /^- /             { skip = 0; print; next }
+      /^[[:space:]]+/   { if (!skip && $0 !~ /\[[xX]\]/) print }
+    ' "$prev")
+  fi
+  [[ -z $carry ]] && carry="- [ ] "
+
+  cat >"$file" <<EOF
+# $day | $weekday | Week $week
+
+## Time
+- $start ->
+
+## Todo
+$carry
+
+## Log
+-
+
+## Notes
+
+EOF
+fi
+
+if (( print_only )); then echo "$file"; exit 0; fi
+
+# In (n)vim, start on the last line of the Log section, ready to append
+editor="${EDITOR:-nvim}"
+case $(basename "${editor%% *}") in
+  nvim|vim|vi)
+    exec $editor "+call search('^## Notes')" "+call search('\S', 'bW')" "+normal! \$" "$file" ;;
+  *) exec $editor "$file" ;;
+esac
