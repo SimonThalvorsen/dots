@@ -91,7 +91,8 @@ Layout: one folder per ISO week, with week.md (Theme, Goals, Questions: open que
 (Time: work sessions as 'HH:MM -> HH:MM' plus +/-H:MM adjustments; Todo: checkboxes,
 open ones are carried over to the next day; Log: what happened; Notes).
 projects/<name>.md are long-lived projects/epics (Status, Goal, Tasks, Decisions, Notes).
-Day-note lines tagged '#<name>' are work on that project; use them for its history.
+A 'Parent: <name>' line makes it a sub-project of projects/<name>.md.
+Day-note lines tagged '#<name>' or with a tag from the project's 'Tag:' line are work on that project; use them for its history.
 Tense matters:
 - '- [x]' = done. Say it was done on the day of the note where it is checked.
 - '- [ ]' = NOT done yet, only planned or open. Never describe it as done; say it is open/planned.

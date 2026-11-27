@@ -112,9 +112,10 @@ function M.timeline(slug)
     end)
 end
 
--- telescope picker over ,proj -L with file preview
+-- telescope picker over all projects (,proj -L -a: active first, sub-projects
+-- indented under their parent) with the compact ,proj --preview
 function M.projects()
-    local out = run({ ",proj", "-L" }) or ""
+    local out = run({ ",proj", "-L", "-a" }) or ""
     local lines = vim.tbl_filter(function(l)
         return l ~= "" and not l:match("^no projects yet")
     end, vim.split(out, "\n", { plain = true }))
@@ -122,6 +123,7 @@ function M.projects()
     local pickers = require("telescope.pickers")
     local finders = require("telescope.finders")
     local conf = require("telescope.config").values
+    local previewers = require("telescope.previewers")
     local actions = require("telescope.actions")
     local state = require("telescope.actions.state")
 
@@ -134,13 +136,22 @@ function M.projects()
         finder = finders.new_table({
             results = lines,
             entry_maker = function(line)
-                local slug = line:match("^(%S+)")
+                local slug = line:match("^%s*(%S+)")
                 return { value = slug, display = line, ordinal = line,
                     path = notes_dir .. "/projects/" .. slug .. ".md" }
             end,
         }),
         sorter = conf.generic_sorter({}),
-        previewer = conf.file_previewer({}),
+        previewer = previewers.new_buffer_previewer({
+            title = "Project",
+            define_preview = function(self, entry)
+                local out = vim.system({ ",proj", entry.value, "--preview" },
+                    { text = true, env = { NO_COLOR = "1" } }):wait().stdout or ""
+                vim.api.nvim_buf_set_lines(self.state.bufnr, 0, -1, false,
+                    vim.split(out, "\n", { plain = true }))
+                vim.bo[self.state.bufnr].filetype = "markdown"
+            end,
+        }),
         attach_mappings = function(prompt_bufnr, map_key)
             actions.select_default:replace(function()
                 local e = state.get_selected_entry()

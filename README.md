@@ -20,14 +20,15 @@ To add a new file: move it into `config/<same path>` or `bin/`, then rerun `sync
 
 Day/week work notes in `$NOTES_DIR` (default `~/northern.tech/docs`), layout
 `<iso-year>/W<week>/{week.md,YYYY-MM-DD.md}`, plus `projects/<name>.md` for
-long-lived epics (tag day-note lines with `#<name>`). Every command has `-h`.
+long-lived epics (tag day-note lines with `#<name>` or a tag from the file's
+`Tag:` line; `Parent: <name>` makes a sub-project). Every command has `-h`.
 
 | command | what |
 |---|---|
 | `,today [DATE]` | open the day note; new notes carry over open todos |
 | `,week [-s\|-e] [WEEK\|DATE]` | open the week doc; `-s` hours vs target + done list |
 | `,standup [DATE]` | paste-ready standup from yesterday/today |
-| `,proj [NAME [-l]]` | fzf picker over projects; open/create one; `-l` timeline of `#NAME` lines |
+| `,proj [NAME [-l]]` | fzf picker over projects (sub-projects nested); open/create one; `-l` timeline of tagged lines, incl. sub-projects |
 | `,ask [-w N-M] "question"` | ask a local Ollama model about the notes |
 | `,nudge [--notify]` | remind if today's note is missing, empty or not edited for 2h |
 

@@ -1,28 +1,39 @@
 #!/usr/bin/env bash
-# ,proj [-h] [-a] [NAME [-l | --path]]
+# ,proj [-h] [-a] [NAME [-l | --path | -p PARENT]]
 #   Long-lived projects/epics in $NOTES_DIR/projects/<name>.md
 #   (goal, task breakdown, decisions, notes), linked to day notes by tag.
-#     ,proj                fzf picker (preview the file; enter: open,
+#     ,proj                fzf picker (compact preview; enter: open,
 #                          ctrl-l: timeline; type a new name + enter: create)
 #     ,proj -L             plain list with open/done task counts (no fzf)
-#     ,proj -a             include Status: done / paused (picker or list)
+#     ,proj -a             include Status: done projects (picker or list)
 #     ,proj NAME           open the project (create it if missing)
-#     ,proj NAME -l        timeline: every day-note line tagged #NAME
+#     ,proj NAME -p PARENT open/create NAME as a sub-project of PARENT
+#                          (sets its Parent: line; --parent works too;
+#                          NAME must be exact here, PARENT may be a prefix)
+#     ,proj NAME -l        timeline: day-note lines tagged with the project's
+#                          tags, plus its sub-projects' lines as [child]
 #     ,proj NAME --path    print the file path
 #     ,proj NAME --create  create if missing, print the path, don't open (used by nvim)
+#     ,proj NAME --preview compact view: header, sub-projects, goal, open tasks
+#                          (whole file if it has no Goal/Tasks; NO_COLOR=1: no bat)
 #   NAME may be any unique prefix of an existing project ("contract").
 #
-# Tag a day-note line with #NAME when you work on it, e.g.
+# Header lines (before the first "## " section):
+#   Status: active | on-hold | paused | done   (done: hidden without -a)
+#   Parent: <name>      makes this a sub-project, listed indented under <name>
+#   Tag: #a #b          tags that count for the timeline (#<name> always does)
+# Tag a day-note line when you work on it, e.g.
 #   - Meeting with legal about the PoC #contract-deviations
-# Set "Status: done" (or paused) in the file to hide it from the list.
+# Lists show active projects first, then on-hold/paused, then done.
 set -euo pipefail
+shopt -s nullglob
 
 NOTES_DIR="${NOTES_DIR:-$HOME/northern.tech/docs}"
 PROJ="$NOTES_DIR/projects"
 
 usage() { sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 
-all=0 mode=open name="" plain=0
+all=0 mode=open name="" plain=0 parent=
 while [[ $# -gt 0 ]]; do
   case $1 in
     -h|--help) usage; exit 0 ;;
@@ -31,8 +42,13 @@ while [[ $# -gt 0 ]]; do
     -l|--log) mode=log; shift ;;
     --path) mode=path; shift ;;
     --create) mode=create; shift ;;
+    --preview) mode=preview; shift ;;
+    -p|--parent) [[ $# -ge 2 ]] || { echo ",proj: $1 needs a project name" >&2; exit 1; }
+                 parent=$2; shift 2 ;;
+    --parent=*) parent=${1#*=}; shift ;;
     -*) echo ",proj: unknown option $1 (see ,proj -h)" >&2; exit 1 ;;
-    *) [[ -z $name ]] || { echo ",proj: one name only" >&2; exit 1; }; name=$1; shift ;;
+    *) [[ -z $name ]] || { echo ",proj: one name only" >&2; exit 1; }
+       name=$(xargs <<<"$1"); shift ;;   # trim: list lines are indented
   esac
 done
 
@@ -42,18 +58,77 @@ counts() {
        s && /^[[:space:]]*- \[[xX]\]/{d++} END{print o+0, d+0}' "$1"
 }
 
-list() {
-  shopt -s nullglob
-  local f status o d title
-  for f in "$PROJ"/*.md; do
-    status=$(awk -F': *' 'tolower($1)=="status"{print tolower($2); exit}' "$f")
-    status=${status:-active}
-    [[ $all == 1 || $status == active ]] || continue
-    read -r o d < <(counts "$f")
-    title=$(head -1 "$f" | sed 's/^# *//')
-    printf '%-28s %-7s %3d open %3d done  %s\n' "$(basename "$f" .md)" "$status" "$o" "$d" "$title"
-  done
+# header field KEY of FILE (lines before the first "## " section)
+hdr() {
+  awk -v k="$2" '/^## /{exit} { i=index($0, ":") }
+       i && tolower(substr($0, 1, i-1))==k { v=substr($0, i+1); sub(/^[[:space:]]+/, "", v)
+                                             sub(/[[:space:]]+$/, "", v); print v; exit }' "$1"
 }
+parent_of() { hdr "$PROJ/$1.md" parent | tr -d '# ' | tr '[:upper:]' '[:lower:]'; }
+
+# One awk pass over every project file (forking per file was slow), then
+#   tree list         the -L list: active first, then on-hold/paused, then done,
+#                     sub-projects indented under a visible parent
+#   tree kids SLUG    list lines for SLUG's direct sub-projects (any status)
+#   tree owners SLUG  "slug<TAB>tag|tag" for SLUG and all its sub-projects
+tree() {
+  local files=("$PROJ"/*.md)
+  (( ${#files[@]} )) || return 0
+  awk -v mode="$1" -v root="${2:-}" -v all="$all" '
+    function flush(   t, s, w) {
+      if (slug == "") return
+      n++; sl[n] = slug; st[slug] = (sts == "" ? "active" : sts); par[slug] = pa
+      op[slug] = o + 0; dn[slug] = d + 0; ti[slug] = tt
+      t = ""; s = tg " #" slug                       # tags: Tag: line, then the slug
+      while (match(s, /#[a-z0-9_-]+/)) {
+        w = substr(s, RSTART + 1, RLENGTH - 1); s = substr(s, RSTART + RLENGTH)
+        if (!index("|" t "|", "|" w "|")) t = t (t == "" ? "" : "|") w
+      }
+      tags[slug] = t
+    }
+    FNR == 1 { flush(); slug = FILENAME; sub(/.*\//, "", slug); sub(/\.md$/, "", slug)
+               sts = pa = tg = ""; o = d = 0; inhdr = 1; sec = ""
+               tt = $0; sub(/^# */, "", tt); next }
+    /^## / { inhdr = 0; sec = $0; next }
+    inhdr { i = index($0, ":"); if (!i) next
+            k = tolower(substr($0, 1, i - 1)); v = tolower(substr($0, i + 1))
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+            if (k == "status" && sts == "") sts = v
+            else if (k == "parent" && pa == "") { pa = v; gsub(/[# ]/, "", pa) }
+            else if (k == "tag" && tg == "") tg = v
+            next }
+    sec == "## Tasks" && /^[[:space:]]*- \[ \][[:space:]]*[^[:space:]]/ { o++ }
+    sec == "## Tasks" && /^[[:space:]]*- \[[xX]\]/ { d++ }
+
+    function rank(x) { return st[x] == "active" ? 0 : st[x] == "done" ? 2 : 1 }
+    function vis(x) { return all || st[x] != "done" }
+    function line(x, dep,   ind) {
+      ind = sprintf("%" (2 * dep) "s", "")
+      printf "%-30s %-8s %3d open %3d done  %s\n", ind x, st[x], op[x], dn[x], ti[x]
+    }
+    function show(x, dep,   i, c) {                  # depth cap guards against Parent: cycles
+      line(x, dep)
+      if (dep < 5) for (i = 1; i <= m; i++) { c = ord[i]; if (par[c] == x && vis(c)) show(c, dep + 1) }
+    }
+    function owners(x, dep,   i, c) {
+      print x "\t" tags[x]
+      if (dep < 5) for (i = 1; i <= m; i++) { c = ord[i]; if (par[c] == x) owners(c, dep + 1) }
+    }
+    END {
+      flush()
+      for (r = 0; r <= 2; r++) for (i = 1; i <= n; i++) if (rank(sl[i]) == r) ord[++m] = sl[i]
+      if (mode == "list") {
+        for (i = 1; i <= m; i++) { x = ord[i]; p = par[x]
+          if (!vis(x) || (p != "" && (p in st) && vis(p))) continue   # listed under its parent
+          show(x, 0) }
+      } else if (mode == "kids") {
+        for (i = 1; i <= m; i++) if (par[ord[i]] == root) line(ord[i], 0)
+      } else if (mode == "owners") {
+        if (root in st) owners(root, 0)
+      }
+    }' "${files[@]}"   # globbed files come sorted by name
+}
+list() { tree list; }
 
 if [[ -z $name ]]; then
   [[ $mode == open ]] || { echo ",proj: -l/--path need a NAME" >&2; exit 1; }
@@ -62,11 +137,7 @@ if [[ -z $name ]]; then
     [[ -n $out ]] && echo "$out" || echo "no projects yet: ,proj <name> creates one"
     exit 0
   fi
-  if command -v bat >/dev/null; then
-    preview="bat --style=plain --color=always -l md '$PROJ'/{1}.md"
-  else
-    preview="cat '$PROJ'/{1}.md"
-  fi
+  preview="'$0' {1} --preview"
   # --print-query: line 1 = typed text, line 2 = selection (empty if no match)
   picked=$(list | fzf --print-query --no-sort --layout=reverse --height=80% \
              --prompt='project> ' \
@@ -77,7 +148,7 @@ if [[ -z $name ]]; then
   query=$(sed -n 1p <<<"$picked")
   sel=$(sed -n 2p <<<"$picked")
   if [[ -n $sel ]]; then
-    name=${sel%% *}
+    read -r name _ <<<"$sel"
   elif [[ -n $query ]]; then
     name=$query
   else
@@ -85,33 +156,74 @@ if [[ -z $name ]]; then
   fi
 fi
 
-# resolve NAME: exact, else unique prefix
-slug=$(echo "$name" | tr '[:upper:] ' '[:lower:]-')
-file="$PROJ/$slug.md"
-if [[ ! -f $file ]]; then
-  shopt -s nullglob
-  matches=("$PROJ/$slug"*.md)
-  if (( ${#matches[@]} == 1 )); then
-    file=${matches[0]}; slug=$(basename "$file" .md)
-  elif (( ${#matches[@]} > 1 )); then
-    echo ",proj: '$name' matches several:" >&2
-    for m in "${matches[@]}"; do echo "  $(basename "$m" .md)" >&2; done
-    exit 1
+# resolve NAME to a slug: exact, else unique prefix, else NAME as a new slug
+resolve() {
+  local s m matches
+  s=$(echo "$1" | tr '[:upper:] ' '[:lower:]-')
+  if [[ ! -f $PROJ/$s.md ]]; then
+    matches=("$PROJ/$s"*.md)
+    if (( ${#matches[@]} == 1 )); then
+      s=$(basename "${matches[0]}" .md)
+    elif (( ${#matches[@]} > 1 )); then
+      echo ",proj: '$1' matches several:" >&2
+      for m in "${matches[@]}"; do echo "  $(basename "$m" .md)" >&2; done
+      return 1
+    fi
   fi
+  echo "$s"
+}
+if [[ -n $parent ]]; then   # exact NAME only: a prefix match would re-parent the wrong project
+  slug=$(echo "$name" | tr '[:upper:] ' '[:lower:]-')
+else
+  slug=$(resolve "$name") || exit 1
+fi
+file="$PROJ/$slug.md"
+if [[ -n $parent ]]; then
+  parent=$(resolve "$parent") || exit 1
+  [[ -f $PROJ/$parent.md ]] || { echo ",proj: no parent project $parent" >&2; exit 1; }
+  [[ $parent != "$slug" ]] || { echo ",proj: a project can't be its own parent" >&2; exit 1; }
 fi
 
 case $mode in
   path) echo "$file"; exit 0 ;;
   log)
     [[ -f $file ]] || { echo ",proj: no project $slug" >&2; exit 1; }
-    found=0
-    while IFS= read -r f; do
-      hits=$(grep -iE "#$slug([^a-z0-9-]|$)" "$f" | sed 's/^[[:space:]]*//') || continue
-      day=$(basename "$f" .md)
-      while IFS= read -r h; do echo "$day $(date -d "$day" +%a)  $h"; done <<<"$hits"
-      found=1
-    done < <(find "$NOTES_DIR" -path '*/W[0-9][0-9]/????-??-??.md' | sort)
-    (( found )) || echo "no day-note lines tagged #$slug yet"
+    spec=$(tree owners "$slug")   # "owner<TAB>tag|tag" for it and its sub-projects
+    out=$(find "$NOTES_DIR" -path '*/W[0-9][0-9]/????-??-??.md' | sort | xargs -r awk -v spec="$spec" -v me="$slug" '
+      BEGIN { n = split(spec, rows, "\n")
+              for (i = 1; i <= n; i++) { split(rows[i], kv, "\t"); own[i] = kv[1]
+                                         re[i] = "#(" kv[2] ")([^a-z0-9_-]|$)" } }
+      FNR == 1 { day = FILENAME; sub(/.*\//, "", day); sub(/\.md$/, "", day) }
+      { l = tolower($0)
+        for (i = 1; i <= n; i++) if (l ~ re[i]) {   # first owner wins: no duplicates
+          t = $0; sub(/^[[:space:]]+/, "", t)
+          print day "\t" (own[i] == me ? "" : "[" own[i] "] ") t; break } }')
+    [[ -n $out ]] || { echo "no day-note lines tagged #$(head -1 <<<"$spec" | cut -f2 | sed 's/|/ #/g') yet"; exit 0; }
+    while IFS=$'\t' read -r day rest; do echo "$day $(date -d "$day" +%a)  $rest"; done <<<"$out"
+    exit 0 ;;
+  preview)
+    [[ -f $file ]] || { echo "new project: $slug"; exit 0; }
+    {
+      awk '/^## /{exit} {print}' "$file"
+      kids=$(tree kids "$slug")
+      [[ -n $kids ]] && printf '\n## Sub-projects\n%s\n' "$kids"
+      read -r o d < <(counts "$file")
+      if ! grep -qE '^## (Goal|Tasks)[[:space:]]*$' "$file"; then
+        awk '/^## /{b=1} b' "$file"   # not the usual layout (e.g. drafts): show it all
+      else
+      # Goal + Tasks, minus checked items (and anything indented under them)
+      awk -v done="$d" '
+        /^## / { show = ($0 == "## Goal" || $0 == "## Tasks"); tasks = ($0 == "## Tasks"); skip = -1
+                 if (show) print "\n" $0 (tasks && done ? " (" done " done)" : ""); next }
+        !show { next }
+        tasks { match($0, /^[[:space:]]*/); ind = RLENGTH
+                if (skip >= 0 && ind > skip && $0 ~ /[^[:space:]]/) next
+                skip = -1
+                if ($0 ~ /^[[:space:]]*- \[[xX]\]/) { skip = ind; next } }
+        { print }' "$file"
+      fi
+    } | cat -s | if [[ -z ${NO_COLOR:-} ]] && command -v bat >/dev/null; then
+                   bat --style=plain --color=always -l md; else cat; fi
     exit 0 ;;
 esac
 
@@ -120,7 +232,8 @@ if [[ ! -f $file ]]; then
   title=$(echo "$slug" | tr '-' ' ' | sed 's/^./\U&/')
   cat >"$file" <<EOF
 # $title
-Status: active
+${parent:+Parent: $parent
+}Status: active
 Started: $(date +%F)
 Tag: #$slug
 
@@ -136,7 +249,17 @@ Tag: #$slug
 ## Notes
 -
 EOF
-  echo "created $file" >&2
+  echo "created $file${parent:+ (under $parent)}" >&2
+elif [[ -n $parent && $(parent_of "$slug") != "$parent" ]]; then
+  # existing project: replace its Parent: line, or add one under the title
+  awk -v p="$parent" '
+    FNR == NR { if (/^## /) h = 1; if (!h && tolower($0) ~ /^parent:/) has = 1; next }
+    /^## / { b = 1 }
+    has && !b && !done && tolower($0) ~ /^parent:/ { print "Parent: " p; done = 1; next }
+    { print }
+    !has && FNR == 1 { print "Parent: " p }' "$file" "$file" >"$file.tmp"
+  mv "$file.tmp" "$file"
+  echo "$slug is now under $parent" >&2
 fi
 [[ $mode == create ]] && { echo "$file"; exit 0; }
 exec ${EDITOR:-nvim} "$file"
