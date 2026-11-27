@@ -11,7 +11,8 @@ hl.config({
 return {
     filemanager = "dolphin",
     applauncher = "wofi",
-    terminal    = "alacritty",
+    -- terminal    = "alacritty",
+    terminal    = "kitty",
     browser     = "firefox",
     idlehandler = "swayidle -w timeout 300 'swaylock -f -c 000000' before-sleep 'swaylock -f -c 000000'",
     shot_region = "grimblast copy area",
