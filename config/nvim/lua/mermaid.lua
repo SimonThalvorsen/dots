@@ -1,8 +1,8 @@
 -- Inline mermaid diagrams (kitty only): every ```mermaid block is rendered with
 -- mmdr (cargo install mermaid-rs-renderer) to a PNG cached by content, and shown
--- in place of the block with image.nvim: the opening fence stays as a label, the
--- rest of the block is concealed (needs 'conceallevel' > 0; moving the cursor
--- onto a line shows it). Re-renders on save while shown.
+-- in place of the block with image.nvim: the whole block is concealed (needs
+-- 'conceallevel' > 0; moving the cursor onto a line shows it) and the image hangs
+-- off the line above it. Re-renders on save while shown.
 --   M.toggle()      <leader>md, diagrams only
 --   M.set(buf, on)  used by <leader>mm to follow markview's in-place render
 local M = {}
@@ -98,19 +98,21 @@ local function render(buf)
         png_for(b.src, function(file)
             -- toggled off or re-rendered meanwhile: drop this result
             if not file or shown[buf] ~= state or not vim.api.nvim_win_is_valid(win) then return end
+            -- the image's padding lines must hang off a visible line: nvim's markdown
+            -- highlighting conceals the fences themselves once 'conceallevel' > 0
+            local anchor = b.open > 0 and b.open - 1 or b.close + 1
+            if anchor >= vim.api.nvim_buf_line_count(buf) then return end
             local img = require("image").from_file(file, {
-                window = win, buffer = buf, with_virtual_padding = true, x = 0, y = b.open,
+                window = win, buffer = buf, with_virtual_padding = true, x = 0, y = anchor,
             })
             if not img then return end
-            img:render({ x = 0, y = b.open })
+            img:render({ x = 0, y = anchor })
             table.insert(state.imgs, img)
             -- hide the diagram source (keeps it visible if rendering failed)
-            if b.close > b.open then
-                vim.api.nvim_buf_set_extmark(buf, ns, b.open + 1, 0, {
-                    end_row = b.close, end_col = #vim.api.nvim_buf_get_lines(buf, b.close, b.close + 1, false)[1],
-                    conceal_lines = "",
-                })
-            end
+            vim.api.nvim_buf_set_extmark(buf, ns, b.open, 0, {
+                end_row = b.close, end_col = #vim.api.nvim_buf_get_lines(buf, b.close, b.close + 1, false)[1],
+                conceal_lines = "",
+            })
         end)
     end
 end
