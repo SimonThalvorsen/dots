@@ -361,6 +361,30 @@ require("lazy").setup({
     { "chomosuke/typst-preview.nvim", ft = "typst" },
 
     -----------------------------------------------------------
+    -- MARKDOWN PREVIEW (in nvim, off until toggled)
+    -----------------------------------------------------------
+    {
+        "OXY2DEV/markview.nvim",
+        cmd = "Markview", -- loaded on first use (keys below), not on every .md
+        opts = {
+            preview = { enable = false },
+            markdown_inline = {
+                checkboxes = { -- square nerd-font boxes; the default circles look like bullets
+                    checked = { text = "\u{f0c52}", hl = "MarkviewCheckboxChecked", scope_hl = "MarkviewCheckboxChecked" },
+                    unchecked = { text = "\u{f0131}", hl = "MarkviewCheckboxUnchecked", scope_hl = "MarkviewCheckboxUnchecked" },
+                },
+            },
+        },
+        keys = {
+            { "<leader>mp", "<cmd>Markview splitToggle<CR>", desc = "Markdown preview side-by-side" },
+            { "<leader>mm", function()
+                vim.cmd("Markview attach") -- buffers opened before the first load aren't attached yet
+                vim.cmd("Markview toggle")
+            end, desc = "Markdown render in place" },
+        },
+    },
+
+    -----------------------------------------------------------
     -- CFENGINE 3 SYNTAX
     -----------------------------------------------------------
     {
