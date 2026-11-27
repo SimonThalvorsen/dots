@@ -380,7 +380,24 @@ require("lazy").setup({
             { "<leader>mm", function()
                 vim.cmd("Markview attach") -- buffers opened before the first load aren't attached yet
                 vim.cmd("Markview toggle")
-            end, desc = "Markdown render in place" },
+                -- mermaid diagrams follow the render (quietly a no-op outside kitty)
+                local buf = vim.api.nvim_get_current_buf()
+                local st = require("markview.state").get_buffer_state(buf, false)
+                require("mermaid").set(buf, st ~= nil and st.enable, true)
+            end, desc = "Markdown render in place (+ mermaid diagrams)" },
+        },
+    },
+
+    -----------------------------------------------------------
+    -- MERMAID DIAGRAMS (kitty only): mmdr renders, image.nvim shows; see lua/mermaid.lua
+    -----------------------------------------------------------
+    {
+        "3rd/image.nvim",
+        lazy = true, -- required by lua/mermaid.lua on first use
+        opts = {
+            backend = "kitty",
+            processor = "magick_cli", -- ImageMagick CLI, no luarocks needed
+            integrations = {},        -- only our mermaid images, not every markdown image link
         },
     },
 
@@ -533,6 +550,7 @@ map("n", "<leader>tw", function()
     vim.wo.wrap = not vim.wo.wrap
     vim.notify("Line wrap " .. (vim.wo.wrap and "on" or "off"))
 end, { desc = "Toggle line wrap" })
+map("n", "<leader>md", function() require("mermaid").toggle() end, { desc = "Mermaid diagrams inline (kitty)" })
 
 -- BUFFER
 map("n", "<leader>bb", tb.buffers, { desc = "find buffers" })
